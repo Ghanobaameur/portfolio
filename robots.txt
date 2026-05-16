@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /config.php
+Disallow: /database.sql
+Disallow: /contact.php
+Disallow: /.env
+Disallow: /.env.example
+
+Sitemap: /sitemap.php
