@@ -1,0 +1,87 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__ . '/auth_guard.php';
+require_once __DIR__ . '/../config.php';
+
+$pageTitle   = 'Change Password';
+$unreadCount = getUnreadCount();
+$error       = '';
+$success     = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_verify();
+    $current  = $_POST['current_password']  ?? '';
+    $new      = $_POST['new_password']       ?? '';
+    $confirm  = $_POST['confirm_password']   ?? '';
+
+    if ($new !== $confirm) {
+        $error = 'New passwords do not match.';
+    } else {
+        $result = changeAdminPassword($current, $new);
+        if ($result['success']) {
+            $success = $result['message'];
+        } else {
+            $error = $result['message'];
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title><?= htmlspecialchars($pageTitle) ?> — Admin</title>
+  <?php include __DIR__ . '/admin_styles.php'; ?>
+</head>
+<body>
+<div class="admin-wrapper">
+  <?php include __DIR__ . '/admin_sidebar.php'; ?>
+  <main class="admin-main">
+    <?php include __DIR__ . '/admin_header.php'; ?>
+    <div class="admin-content">
+
+      <div class="page-header">
+        <div class="page-title">Change Password</div>
+      </div>
+
+      <?php if ($success): ?>
+      <div class="alert alert-success"><?= htmlspecialchars($success) ?></div>
+      <?php endif; ?>
+      <?php if ($error): ?>
+      <div class="alert alert-error"><?= htmlspecialchars($error) ?></div>
+      <?php endif; ?>
+
+      <div style="max-width:480px;">
+        <div class="card">
+          <div class="card-header"><span class="card-title">Update Admin Password</span></div>
+          <div class="card-body">
+            <form method="POST" action="change-password.php">
+              <?= csrf_field() ?>
+              <div style="display:flex;flex-direction:column;gap:16px;">
+                <div class="form-group">
+                  <label>Current Password</label>
+                  <input type="password" name="current_password" required autocomplete="current-password">
+                </div>
+                <div class="form-group">
+                  <label>New Password (min. 8 characters)</label>
+                  <input type="password" name="new_password" required minlength="8" autocomplete="new-password">
+                </div>
+                <div class="form-group">
+                  <label>Confirm New Password</label>
+                  <input type="password" name="confirm_password" required minlength="8" autocomplete="new-password">
+                </div>
+                <div class="alert alert-info" style="font-size:.78rem;padding:10px 14px;">
+                  ⚠️ The new password is stored in <code>.admin_pass</code> on the server.
+                  To make it permanent across deployments, set <code>ADMIN_PASS_HASH</code> in your environment.
+                </div>
+                <button type="submit" class="btn btn-primary">Update Password</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+</div>
+</body>
+</html>

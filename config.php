@@ -8,10 +8,13 @@
 declare(strict_types=1);
 
 // ── Environment ──────────────────────────────────────────────
-define('DB_HOST', getenv('DB_HOST') ?: 'localhost');
-define('DB_USER', getenv('DB_USER') ?: 'root');
-define('DB_PASS', getenv('DB_PASS') ?: '');
-define('DB_NAME', getenv('DB_NAME') ?: 'portfolio_db');
+// DB_DRIVER: 'mysql' (default/XAMPP/InfinityFree) or 'pgsql' (Supabase)
+define('DB_DRIVER', getenv('DB_DRIVER') ?: 'mysql');
+define('DB_HOST',   getenv('DB_HOST')   ?: 'localhost');
+define('DB_PORT',   getenv('DB_PORT')   ?: (DB_DRIVER === 'pgsql' ? '5432' : '3306'));
+define('DB_USER',   getenv('DB_USER')   ?: 'root');
+define('DB_PASS',   getenv('DB_PASS')   ?: '');
+define('DB_NAME',   getenv('DB_NAME')   ?: 'portfolio_db');
 
 // Admin credentials — from environment variables
 define('ADMIN_USER', getenv('ADMIN_USER') ?: 'admin');
@@ -26,11 +29,45 @@ define('MAX_FILE_SIZE', 5 * 1024 * 1024); // 5 MB
 define('MAX_IMAGE_DIM',  8000);
 
 // ── Database (Singleton) ─────────────────────────────────────
+function getTableColumns(string $table): array
+{
+    static $cache = [];
+    if (isset($cache[$table])) return $cache[$table];
+
+    $db = getDB();
+    if (DB_DRIVER === 'pgsql') {
+        $st = $db->prepare(
+            "SELECT column_name FROM information_schema.columns
+             WHERE table_schema='public' AND table_name=?"
+        );
+        $st->execute([$table]);
+        $cols = $st->fetchAll(PDO::FETCH_COLUMN);
+    } else {
+        $st = $db->query("SHOW COLUMNS FROM `{$table}`");
+        $cols = $st->fetchAll(PDO::FETCH_COLUMN);
+    }
+    $cache[$table] = $cols;
+    return $cols;
+}
+
+function qi(string $id): string
+{
+    // Quote identifier: backticks for MySQL, double-quotes for PostgreSQL
+    return DB_DRIVER === 'pgsql' ? '"' . $id . '"' : '`' . $id . '`';
+}
+
 function getDB(): PDO
 {
     static $pdo = null;
     if ($pdo === null) {
-        $dsn = sprintf('mysql:host=%s;dbname=%s;charset=utf8mb4', DB_HOST, DB_NAME);
+        if (DB_DRIVER === 'pgsql') {
+            $dsn = sprintf(
+                'pgsql:host=%s;port=%s;dbname=%s;sslmode=require',
+                DB_HOST, DB_PORT, DB_NAME
+            );
+        } else {
+            $dsn = sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', DB_HOST, DB_PORT, DB_NAME);
+        }
         $options = [
             PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
@@ -545,7 +582,7 @@ function searchProjects(string $q): array
 // ── Project visibility toggle ─────────────────────────────────
 function toggleProjectVisibility(int $id): bool
 {
-    $cols = getDB()->query("SHOW COLUMNS FROM `projects`")->fetchAll(PDO::FETCH_COLUMN);
+    $cols = getTableColumns('projects');
     if (!in_array('is_visible', $cols)) return false;
     $st = getDB()->prepare('UPDATE projects SET is_visible = 1 - is_visible WHERE id=?');
     return $st->execute([$id]);
@@ -554,7 +591,7 @@ function toggleProjectVisibility(int $id): bool
 // ── Project views counter ─────────────────────────────────────
 function incrementProjectViews(int $id): void
 {
-    $cols = getDB()->query("SHOW COLUMNS FROM `projects`")->fetchAll(PDO::FETCH_COLUMN);
+    $cols = getTableColumns('projects');
     if (!in_array('views', $cols)) return;
     getDB()->prepare('UPDATE projects SET views = views + 1 WHERE id=?')->execute([$id]);
 }
@@ -564,8 +601,8 @@ function getProjectStats(): array
     $db    = getDB();
     $total = (int)$db->query('SELECT COUNT(*) FROM projects')->fetchColumn();
 
-    // Check if new columns exist before querying them
-    $cols    = $db->query("SHOW COLUMNS FROM `projects`")->fetchAll(PDO::FETCH_COLUMN);
+    // Check if new columns exist (works on both MySQL and PostgreSQL)
+    $cols    = getTableColumns('projects');
     $hasVis  = in_array('is_visible',     $cols);
     $hasCont = in_array('contract_date',  $cols);
 
@@ -616,7 +653,7 @@ function exportProjectsCSV(): void
 function updateProjectExtended(int $id, array $d): bool
 {
     // Only update columns that exist
-    $existingCols = getDB()->query("SHOW COLUMNS FROM `projects`")->fetchAll(PDO::FETCH_COLUMN);
+    $existingCols = getTableColumns('projects');
     $setClauses   = [];
     $params       = [];
 

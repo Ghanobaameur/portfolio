@@ -1,0 +1,104 @@
+Options -MultiViews
+Options -Indexes
+RewriteEngine On
+
+# ── Block PATH_INFO attacks (e.g. /login.php/dashboard.php) ──
+<IfModule mod_rewrite.c>
+    # If URL contains .php/ (path info after PHP file) → 404
+    RewriteCond %{THE_REQUEST} \.php/ [NC]
+    RewriteRule ^ /404.php [L,R=301]
+</IfModule>
+
+# ── Security Headers ─────────────────────────────────────────
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "SAMEORIGIN"
+    Header set X-XSS-Protection "1; mode=block"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+    Header set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    Header set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+    Header always unset X-Powered-By
+    Header always unset Server
+</IfModule>
+
+# ── Block bad bots & scanners ─────────────────────────────────
+<IfModule mod_rewrite.c>
+    RewriteCond %{HTTP_USER_AGENT} (sqlmap|nikto|nmap|masscan|zgrab|python-requests\/2\.[0-2]) [NC]
+    RewriteRule ^ - [F,L]
+</IfModule>
+
+# ── Block suspicious query strings ───────────────────────────
+<IfModule mod_rewrite.c>
+    RewriteCond %{QUERY_STRING} (\.\./|%2e%2e%2f|%252e%252e) [NC,OR]
+    RewriteCond %{QUERY_STRING} (<script|%3cscript|javascript:|vbscript:) [NC,OR]
+    RewriteCond %{QUERY_STRING} (union.*select|select.*from|insert.*into|drop.*table) [NC,OR]
+    RewriteCond %{QUERY_STRING} (base64_encode|eval\(|phpinfo\(\)|shell_exec) [NC]
+    RewriteRule ^ 404.php [L,R=301]
+</IfModule>
+
+# ── Block direct access to PHP internals ─────────────────────
+<IfModule mod_rewrite.c>
+    # Block wp-admin, xmlrpc, and other CMS scanners
+    RewriteRule ^(wp-admin|wp-login|xmlrpc|\.git|\.svn|\.env) - [F,L]
+    # Block access to hidden files (dotfiles)
+    RewriteCond %{SCRIPT_FILENAME} !^(.*)\.well-known
+    RewriteRule "(^|/)\\." - [F,L]
+</IfModule>
+
+# ── Allowed pages only (whitelist) ───────────────────────────
+<IfModule mod_rewrite.c>
+    # Allow root PHP files
+    RewriteRule ^(index|project|contact|sitemap|404|portfolio-pdf|project-pdf)\.php$ - [L]
+    # Allow admin folder
+    RewriteRule ^admin/ - [L]
+    # Allow assets
+    RewriteRule ^assets/ - [L]
+    # Allow favicon, robots
+    RewriteRule ^(favicon\.svg|robots\.txt)$ - [L]
+    # Allow .well-known (for SSL certs)
+    RewriteRule ^\.well-known/ - [L]
+    # Everything else → 404
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^ 404.php [L]
+</IfModule>
+
+# ── Protect sensitive files ───────────────────────────────────
+<FilesMatch "^(config\.php|database\.sql|\.env|\.env\.example|\.admin_pass|composer\.json|composer\.lock|package\.json)$">
+    Order allow,deny
+    Deny from all
+</FilesMatch>
+
+# ── Protect admin internal includes ──────────────────────────
+<FilesMatch "^(auth_guard|admin_styles|admin_sidebar|admin_header)\.php$">
+    Order allow,deny
+    Deny from all
+</FilesMatch>
+
+# ── Protect password override file ───────────────────────────
+<Files ".admin_pass">
+    Order allow,deny
+    Deny from all
+</Files>
+
+# ── PHP limits & session security ────────────────────────────
+php_value upload_max_filesize 10M
+php_value post_max_size 12M
+php_value memory_limit 128M
+php_value session.cookie_httponly 1
+php_value session.use_strict_mode 1
+php_value session.cookie_samesite Strict
+php_flag  expose_php Off
+
+# ── Custom error pages ───────────────────────────────────────
+ErrorDocument 400 /404.php
+ErrorDocument 401 /404.php
+ErrorDocument 403 /404.php
+ErrorDocument 404 /404.php
+ErrorDocument 500 /404.php
+
+# ── Disable PHP PATH_INFO globally ───────────────────────────
+<IfModule mod_php.c>
+    php_flag cgi.fix_pathinfo Off
+</IfModule>
+php_value cgi.fix_pathinfo 0

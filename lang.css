@@ -1,0 +1,15 @@
+# ── Block PATH_INFO in admin folder ──────────────────────────
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{THE_REQUEST} \.php/ [NC]
+    RewriteRule ^ /404.php [L,R=301]
+</IfModule>
+
+# Disable PHP PATH_INFO
+php_value cgi.fix_pathinfo 0
+
+# Protect internal include files
+<FilesMatch "^(auth_guard|admin_styles|admin_sidebar|admin_header)\.php$">
+    Order allow,deny
+    Deny from all
+</FilesMatch>

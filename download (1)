@@ -1,0 +1,224 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__ . '/auth_guard.php';
+require_once __DIR__ . '/../config.php';
+
+$pageTitle   = 'Profile & Settings';
+$unreadCount = getUnreadCount();
+$settings    = getSettings();
+$errors      = [];
+$success     = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_verify();
+    $action = $_POST['action'] ?? 'update';
+
+    if ($action === 'delete_image') {
+        deleteProfileImage();
+        $settings = getSettings();
+        $success  = 'Profile image removed.';
+    } elseif ($action === 'update') {
+
+        // Social links
+        $data = [
+            'profile_image'    => $settings['profile_image'],
+            'social_github'    => sanitize_url(trim($_POST['social_github']    ?? '')),
+            'social_linkedin'  => sanitize_url(trim($_POST['social_linkedin']  ?? '')),
+            'social_twitter'   => sanitize_url(trim($_POST['social_twitter']   ?? '')),
+            'social_facebook'  => sanitize_url(trim($_POST['social_facebook']  ?? '')),
+            'social_instagram' => sanitize_url(trim($_POST['social_instagram'] ?? '')),
+            'social_dribbble'  => sanitize_url(trim($_POST['social_dribbble']  ?? '')),
+            'phone'            => sanitize(trim($_POST['phone']    ?? '')),
+            'email'            => sanitize(trim($_POST['email'] ?? '')),
+            'location'         => sanitize(trim($_POST['location'] ?? '')),
+        ];
+
+        // Validate social links that were provided
+        $socialFields = ['social_github','social_linkedin','social_twitter','social_facebook','social_instagram','social_dribbble'];
+        foreach ($socialFields as $f) {
+            $raw = trim($_POST[$f] ?? '');
+            if ($raw !== '' && $data[$f] === '') {
+                $errors[] = ucfirst(str_replace('social_', '', $f)) . ' URL is invalid. Must be http/https.';
+            }
+        }
+
+        if ($data['email'] !== '' && !filter_var($data['email'], FILTER_VALIDATE_EMAIL)) {
+            $errors[] = 'Email address is invalid.';
+        }
+
+        // Handle profile image upload
+        if (!empty($_FILES['profile_image']['name'])) {
+            try {
+                $newImg = handleImageUpload($_FILES['profile_image']);
+                // Delete old
+                if ($settings['profile_image']) {
+                    $old = __DIR__ . '/../' . $settings['profile_image'];
+                    if (file_exists($old) && is_file($old)) {
+                        if (!unlink($old)) error_log("Failed to delete old profile image: {$old}");
+                    }
+                }
+                $data['profile_image'] = $newImg;
+            } catch (RuntimeException $e) {
+                $errors[] = 'Image upload failed: ' . $e->getMessage();
+            }
+        }
+
+        if (!$errors) {
+            updateSettings($data);
+            $settings = getSettings();
+            $success  = 'Settings saved successfully.';
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title><?= htmlspecialchars($pageTitle) ?> — Admin</title>
+  <?php include __DIR__ . '/admin_styles.php'; ?>
+</head>
+<body>
+<div class="admin-wrapper">
+  <?php include __DIR__ . '/admin_sidebar.php'; ?>
+  <main class="admin-main">
+    <?php include __DIR__ . '/admin_header.php'; ?>
+    <div class="admin-content">
+
+      <?php if ($success): ?>
+      <div class="alert alert-success" role="alert"><?= htmlspecialchars($success) ?></div>
+      <?php endif; ?>
+      <?php if ($errors): ?>
+      <div class="alert alert-error" role="alert"><?= implode('<br>', array_map('htmlspecialchars', $errors)) ?></div>
+      <?php endif; ?>
+
+      <div class="page-header">
+        <div class="page-title">Profile & Settings</div>
+      </div>
+
+      <form method="POST" action="profile.php" enctype="multipart/form-data">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="update">
+
+        <div style="display:grid;grid-template-columns:1fr 320px;gap:24px;align-items:start;">
+
+          <!-- Left: social + contact -->
+          <div style="display:flex;flex-direction:column;gap:24px;">
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">Contact Information</span></div>
+              <div class="card-body">
+                <div class="form-grid">
+                  <div class="form-group">
+                    <label>Email</label>
+                    <input type="email" name="email"
+                           value="<?= htmlspecialchars($settings['email']) ?>"
+                           placeholder="hello@example.com">
+                  </div>
+                  <div class="form-group">
+                    <label>Phone</label>
+                    <input type="text" name="phone"
+                           value="<?= htmlspecialchars($settings['phone']) ?>"
+                           placeholder="+1 234 567 890">
+                  </div>
+                  <div class="form-group full">
+                    <label>Location</label>
+                    <input type="text" name="location"
+                           value="<?= htmlspecialchars($settings['location']) ?>"
+                           placeholder="Algiers, Algeria">
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">Social Links</span></div>
+              <div class="card-body">
+                <div class="form-grid">
+                  <?php
+                  $socialInputs = [
+                    'social_github'    => ['GitHub',    'https://github.com/username'],
+                    'social_linkedin'  => ['LinkedIn',  'https://linkedin.com/in/username'],
+                    'social_twitter'   => ['Twitter/X', 'https://twitter.com/username'],
+                    'social_facebook'  => ['Facebook',  'https://facebook.com/username'],
+                    'social_instagram' => ['Instagram', 'https://instagram.com/username'],
+                    'social_dribbble'  => ['Dribbble',  'https://dribbble.com/username'],
+                  ];
+                  foreach ($socialInputs as $key => [$label, $placeholder]):
+                  ?>
+                  <div class="form-group">
+                    <label><?= htmlspecialchars($label) ?></label>
+                    <input type="url" name="<?= $key ?>"
+                           value="<?= htmlspecialchars($settings[$key]) ?>"
+                           placeholder="<?= htmlspecialchars($placeholder) ?>">
+                  </div>
+                  <?php endforeach; ?>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Right: profile image -->
+          <div style="display:flex;flex-direction:column;gap:20px;">
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">Profile Image</span></div>
+              <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+                <?php if ($settings['profile_image']): ?>
+                <img src="../<?= htmlspecialchars($settings['profile_image']) ?>"
+                     alt="Profile"
+                     style="width:120px;height:120px;border-radius:50%;object-fit:cover;border:2px solid var(--admin-border);">
+                <form method="POST" action="profile.php" style="margin:0;">
+                  <?= csrf_field() ?>
+                  <input type="hidden" name="action" value="delete_image">
+                  <button type="submit" class="btn btn-danger btn-sm"
+                          onclick="return confirm('Remove profile image?')">
+                    Remove Image
+                  </button>
+                </form>
+                <p style="font-size:.75rem;color:var(--admin-muted);">Upload a new image to replace it.</p>
+                <?php else: ?>
+                <div style="width:120px;height:120px;border-radius:50%;background:var(--admin-bg);border:2px dashed var(--admin-border);display:flex;align-items:center;justify-content:center;color:var(--admin-muted);font-size:.75rem;">
+                  No image
+                </div>
+                <?php endif; ?>
+
+                <div class="form-group">
+                  <label>Upload Image (JPG / PNG / WebP, max 5 MB)</label>
+                  <input type="file" name="profile_image" accept="image/jpeg,image/png,image/webp" id="profileInput">
+                </div>
+                <img id="profilePreview" src="" alt="" style="display:none;width:120px;height:120px;border-radius:50%;object-fit:cover;border:2px solid var(--admin-accent);">
+              </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary" style="width:100%;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                <polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
+              </svg>
+              Save Settings
+            </button>
+
+          </div>
+        </div>
+      </form>
+
+    </div>
+  </main>
+</div>
+
+<script>
+document.getElementById('profileInput').addEventListener('change', function() {
+  const file = this.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    const prev = document.getElementById('profilePreview');
+    prev.src = e.target.result;
+    prev.style.display = 'block';
+  };
+  reader.readAsDataURL(file);
+});
+</script>
+</body>
+</html>

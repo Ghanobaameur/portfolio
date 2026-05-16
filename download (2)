@@ -1,0 +1,479 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__ . '/auth_guard.php';
+require_once __DIR__ . '/../config.php';
+
+$pageTitle   = 'Categories';
+$unreadCount = getUnreadCount();
+$errors      = [];
+$success     = '';
+$editCat     = null;
+
+// ── AJAX reorder ────────────────────────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'reorder') {
+    header('Content-Type: application/json');
+    csrf_verify();
+    $order = array_values(array_map('intval', $_POST['order'] ?? []));
+    try {
+        reorderCategories($order);
+        echo json_encode(['success' => true]);
+    } catch (Throwable $e) {
+        error_log($e->getMessage());
+        http_response_code(500);
+        echo json_encode(['success' => false, 'message' => 'Reorder failed.']);
+    }
+    exit;
+}
+
+// ── POST actions ─────────────────────────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_verify();
+    $action = $_POST['action'] ?? '';
+    if ($action === 'add' || $action === 'update') {
+        $name   = sanitize(trim($_POST['name']    ?? ''));
+        $nameAr = sanitize(trim($_POST['name_ar'] ?? ''));
+        if ($name === '') {
+            $errors[] = 'Category name (English) is required.';
+        } else {
+            if ($action === 'add') {
+                try {
+                    createCategory(['name' => $name, 'name_ar' => $nameAr, 'sort_order' => 0]);
+                    $success = 'Category added successfully.';
+                } catch (PDOException $e) {
+                    $errors[] = $e->getCode() === '23000' ? 'A category with this name already exists.' : 'Database error.';
+                }
+            } else {
+                $editId = (int)($_POST['edit_id'] ?? 0);
+                if ($editId > 0) {
+                    $existing = getCategoryById($editId);
+                    updateCategory($editId, ['name' => $name, 'name_ar' => $nameAr, 'sort_order' => $existing['sort_order'] ?? 0]);
+                    $success = 'Category updated successfully.';
+                }
+            }
+        }
+    }
+    if ($action === 'delete') {
+        $delId = (int)($_POST['delete_id'] ?? 0);
+        if ($delId > 0) { deleteCategory($delId); $success = 'Category deleted.'; }
+    }
+}
+
+if (isset($_GET['edit'])) $editCat = getCategoryById((int)$_GET['edit']);
+$categories = getCategories();
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title><?= htmlspecialchars($pageTitle) ?> — Admin</title>
+  <?php include __DIR__ . '/admin_styles.php'; ?>
+  <style>
+    /* ─── Page layout ───────────────────────────────────── */
+    .cat-page-grid {
+      display: grid;
+      grid-template-columns: 1fr 380px;
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 768px) {
+      .cat-page-grid {
+        grid-template-columns: 1fr;
+      }
+      /* Hide desktop table, show mobile cards */
+      .cat-desktop { display: none !important; }
+      .cat-mobile  { display: flex   !important; }
+    }
+
+    /* ─── Desktop table ─────────────────────────────────── */
+    .cat-desktop { display: block; }
+
+    /* ─── Mobile card list ──────────────────────────────── */
+    .cat-mobile {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .cat-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 12px;
+      background: var(--admin-card);
+      border: 1px solid var(--admin-border);
+      border-radius: var(--radius);
+      touch-action: none;
+      user-select: none;
+      cursor: grab;
+      transition: border-color .15s, box-shadow .15s;
+      width: 100%;
+      box-sizing: border-box;
+    }
+    .cat-item.dragging {
+      opacity: .35;
+      border-color: var(--admin-accent);
+    }
+    .cat-item.drag-over {
+      border-color: var(--admin-accent);
+      box-shadow: 0 0 0 2px rgba(91,141,238,.3);
+    }
+    .cat-item-handle {
+      color: var(--admin-muted);
+      font-size: 1.2rem;
+      flex-shrink: 0;
+      padding: 0 2px;
+    }
+    .cat-item-icon {
+      width: 36px; height: 36px;
+      background: rgba(91,141,238,.12);
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: .95rem;
+      flex-shrink: 0;
+    }
+    .cat-item-info {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .cat-item-name {
+      font-size: .88rem;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cat-item-name-ar {
+      font-size: .74rem;
+      color: var(--admin-muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cat-item-badge {
+      font-size: .68rem;
+      font-weight: 700;
+      color: var(--admin-accent);
+      background: rgba(91,141,238,.12);
+      border-radius: 4px;
+      padding: 3px 7px;
+      flex-shrink: 0;
+      min-width: 28px;
+      text-align: center;
+    }
+    .cat-item-actions {
+      display: flex;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    /* Ghost clone */
+    .cat-ghost {
+      position: fixed;
+      pointer-events: none;
+      z-index: 9999;
+      border-radius: var(--radius);
+      border: 1px solid var(--admin-accent);
+      background: var(--admin-card);
+      box-shadow: 0 12px 32px rgba(0,0,0,.55);
+      opacity: .92;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 12px;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+<div class="admin-wrapper">
+  <?php include __DIR__ . '/admin_sidebar.php'; ?>
+  <main class="admin-main">
+    <?php include __DIR__ . '/admin_header.php'; ?>
+    <div class="admin-content">
+
+      <?php if ($success): ?>
+      <div class="alert alert-success" role="alert"><?= htmlspecialchars($success) ?></div>
+      <?php endif; ?>
+      <?php if ($errors): ?>
+      <div class="alert alert-error" role="alert"><?= implode('<br>', array_map('htmlspecialchars', $errors)) ?></div>
+      <?php endif; ?>
+
+      <div class="page-header">
+        <div>
+          <div class="page-title">Categories</div>
+          <div class="page-sub">Drag to reorder · <?= count($categories) ?> total</div>
+        </div>
+        <button id="saveOrderBtn" class="btn btn-success btn-sm">Save Order</button>
+      </div>
+
+      <div class="cat-page-grid">
+
+        <!-- LEFT: list (desktop table + mobile cards) -->
+        <div>
+
+          <!-- ══ DESKTOP TABLE ═══════════════════════════════ -->
+          <div class="card cat-desktop">
+            <div class="card-header"><span class="card-title">All Categories</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:36px;"></th>
+                    <th>Name (EN)</th>
+                    <th>Name (AR)</th>
+                    <th>Order</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="sortableCategories">
+                  <?php foreach ($categories as $cat): ?>
+                  <tr draggable="true" data-id="<?= $cat['id'] ?>">
+                    <td><span class="drag-handle">⠿</span></td>
+                    <td><strong><?= htmlspecialchars($cat['name']) ?></strong></td>
+                    <td dir="auto" style="color:var(--admin-muted)"><?= htmlspecialchars($cat['name_ar']) ?></td>
+                    <td class="sort-order-cell"><?= $cat['sort_order'] ?></td>
+                    <td class="actions">
+                      <a href="categories.php?edit=<?= $cat['id'] ?>" class="btn btn-ghost btn-sm">Edit</a>
+                      <form method="POST" action="categories.php"
+                            onsubmit="return confirm('Delete \'<?= htmlspecialchars(addslashes($cat['name'])) ?>\'?')">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action"    value="delete">
+                        <input type="hidden" name="delete_id" value="<?= $cat['id'] ?>">
+                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                      </form>
+                    </td>
+                  </tr>
+                  <?php endforeach; ?>
+                  <?php if (!$categories): ?>
+                  <tr><td colspan="5" style="text-align:center;padding:32px;color:var(--admin-muted);">No categories yet.</td></tr>
+                  <?php endif; ?>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- ══ MOBILE CARDS ════════════════════════════════ -->
+          <div class="cat-mobile" id="mobileList">
+            <?php if (!$categories): ?>
+            <p style="text-align:center;color:var(--admin-muted);padding:24px 0;">No categories yet.</p>
+            <?php else: foreach ($categories as $i => $cat): ?>
+            <div class="cat-item" data-id="<?= $cat['id'] ?>">
+              <span class="cat-item-handle">⠿</span>
+              <div class="cat-item-icon">🏷️</div>
+              <div class="cat-item-info">
+                <div class="cat-item-name"><?= htmlspecialchars($cat['name']) ?></div>
+                <?php if ($cat['name_ar']): ?>
+                <div class="cat-item-name-ar" dir="auto"><?= htmlspecialchars($cat['name_ar']) ?></div>
+                <?php endif; ?>
+              </div>
+              <span class="cat-item-badge" data-order-cell>#<?= $i + 1 ?></span>
+              <div class="cat-item-actions">
+                <a href="categories.php?edit=<?= $cat['id'] ?>" class="btn btn-ghost btn-sm">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                  </svg>
+                </a>
+                <form method="POST" action="categories.php" onsubmit="return confirm('Delete?')" style="margin:0">
+                  <?= csrf_field() ?>
+                  <input type="hidden" name="action"    value="delete">
+                  <input type="hidden" name="delete_id" value="<?= $cat['id'] ?>">
+                  <button type="submit" class="btn btn-danger btn-sm">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+                      <polyline points="3 6 5 6 21 6"/>
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                      <path d="M10 11v6M14 11v6M9 6V4h6v2"/>
+                    </svg>
+                  </button>
+                </form>
+              </div>
+            </div>
+            <?php endforeach; endif; ?>
+          </div>
+
+        </div><!-- /left -->
+
+        <!-- RIGHT: Add / Edit form -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title"><?= $editCat ? 'Edit Category' : 'Add Category' ?></span>
+            <?php if ($editCat): ?>
+            <a href="categories.php" class="btn btn-ghost btn-sm">Cancel</a>
+            <?php endif; ?>
+          </div>
+          <div class="card-body">
+            <form method="POST" action="categories.php">
+              <?= csrf_field() ?>
+              <input type="hidden" name="action"  value="<?= $editCat ? 'update' : 'add' ?>">
+              <?php if ($editCat): ?>
+              <input type="hidden" name="edit_id" value="<?= $editCat['id'] ?>">
+              <?php endif; ?>
+              <div style="display:flex;flex-direction:column;gap:16px;">
+                <div class="form-group">
+                  <label>Name (English) *</label>
+                  <input type="text" name="name"
+                         value="<?= htmlspecialchars($editCat['name'] ?? '') ?>"
+                         required placeholder="e.g. Web Development">
+                </div>
+                <div class="form-group">
+                  <label>Name (Arabic)</label>
+                  <input type="text" name="name_ar"
+                         value="<?= htmlspecialchars($editCat['name_ar'] ?? '') ?>"
+                         placeholder="مثال: تطوير الويب" dir="auto">
+                </div>
+                <div class="alert alert-info" style="font-size:.78rem;padding:10px 14px;">
+                  💡 Drag cards to reorder, then tap <strong>Save Order</strong>.
+                </div>
+                <button type="submit" class="btn btn-primary">
+                  <?= $editCat ? 'Update Category' : 'Add Category' ?>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+      </div><!-- /grid -->
+
+      <input type="hidden" id="sortCsrf" value="<?= htmlspecialchars(csrf_token()) ?>">
+
+    </div>
+  </main>
+</div>
+<script>
+(function () {
+  const csrf    = document.getElementById('sortCsrf')?.value || '';
+  const saveBtn = document.getElementById('saveOrderBtn');
+
+  /* ── Save order ─────────────────────────────────────── */
+  async function saveOrder(ids) {
+    if (!saveBtn) return;
+    const orig       = saveBtn.innerHTML;
+    saveBtn.innerHTML = 'Saving…';
+    saveBtn.disabled  = true;
+    try {
+      const res  = await fetch('categories.php', {
+        method : 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body   : 'action=reorder&csrf_token=' + encodeURIComponent(csrf) + '&'
+               + ids.map((id, i) => `order[${i}]=${id}`).join('&'),
+      });
+      const json = await res.json();
+      if (json.success) {
+        saveBtn.innerHTML        = '✓ Saved';
+        saveBtn.style.background = 'var(--admin-success)';
+        setTimeout(() => { saveBtn.innerHTML = orig; saveBtn.style.background = ''; saveBtn.disabled = false; }, 1800);
+      } else {
+        alert('Error: ' + (json.message || 'Unknown'));
+        saveBtn.innerHTML = orig; saveBtn.disabled = false;
+      }
+    } catch { alert('Network error.'); saveBtn.innerHTML = orig; saveBtn.disabled = false; }
+  }
+
+  /* ── Desktop: mouse drag ────────────────────────────── */
+  const tbody = document.getElementById('sortableCategories');
+  if (tbody) {
+    let src = null;
+    tbody.addEventListener('dragstart', e => {
+      src = e.target.closest('tr[data-id]');
+      if (src) src.classList.add('dragging');
+    });
+    tbody.addEventListener('dragover', e => {
+      e.preventDefault();
+      const row = e.target.closest('tr[data-id]');
+      if (!row || row === src) return;
+      const r = row.getBoundingClientRect();
+      tbody.insertBefore(src, e.clientY < r.top + r.height / 2 ? row : row.nextSibling);
+    });
+    tbody.addEventListener('dragend', () => {
+      if (src) src.classList.remove('dragging'); src = null;
+      [...tbody.querySelectorAll('tr[data-id]')].forEach((r, i) => {
+        const c = r.querySelector('.sort-order-cell'); if (c) c.textContent = i + 1;
+      });
+    });
+  }
+
+  /* ── Mobile: touch drag ─────────────────────────────── */
+  const list = document.getElementById('mobileList');
+  if (!list) return;
+
+  let dragging = null, ghost = null, ox = 0, oy = 0;
+
+  const getItems = () => [...list.querySelectorAll('.cat-item[data-id]')];
+
+  const refreshNums = () => getItems().forEach((el, i) => {
+    const b = el.querySelector('[data-order-cell]'); if (b) b.textContent = '#' + (i + 1);
+  });
+
+  function makeGhost(el) {
+    const r = el.getBoundingClientRect();
+    const g = document.createElement('div');
+    g.className   = 'cat-ghost';
+    g.style.width  = r.width  + 'px';
+    g.style.height = r.height + 'px';
+    g.style.left   = r.left   + 'px';
+    g.style.top    = r.top    + 'px';
+    g.innerHTML = `
+      <span style="color:var(--admin-muted);font-size:1.2rem">⠿</span>
+      <div style="width:36px;height:36px;background:rgba(91,141,238,.15);border-radius:8px;
+                  display:flex;align-items:center;justify-content:center;flex-shrink:0">🏷️</div>
+      <span style="font-size:.88rem;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1">
+        ${el.querySelector('.cat-item-name')?.textContent || ''}
+      </span>`;
+    document.body.appendChild(g);
+    return g;
+  }
+
+  list.addEventListener('touchstart', e => {
+    const item = e.target.closest('.cat-item[data-id]');
+    if (!item || e.target.closest('a,button,form')) return;
+    dragging = item;
+    const r = item.getBoundingClientRect();
+    ox = e.touches[0].clientX - r.left;
+    oy = e.touches[0].clientY - r.top;
+    dragging.classList.add('dragging');
+    ghost = makeGhost(dragging);
+  }, { passive: true });
+
+  list.addEventListener('touchmove', e => {
+    if (!dragging || !ghost) return;
+    e.preventDefault();
+    const tx = e.touches[0].clientX, ty = e.touches[0].clientY;
+    ghost.style.left = (tx - ox) + 'px';
+    ghost.style.top  = (ty - oy) + 'px';
+    ghost.style.visibility = 'hidden';
+    const under = document.elementFromPoint(tx, ty);
+    ghost.style.visibility = '';
+    const target = under?.closest('.cat-item[data-id]');
+    if (target && target !== dragging) {
+      const r = target.getBoundingClientRect();
+      list.insertBefore(dragging, ty < r.top + r.height / 2 ? target : target.nextSibling);
+      list.querySelectorAll('.cat-item').forEach(i => i.classList.remove('drag-over'));
+      target.classList.add('drag-over');
+    }
+  }, { passive: false });
+
+  function endDrag() {
+    if (!dragging) return;
+    dragging.classList.remove('dragging');
+    list.querySelectorAll('.cat-item').forEach(i => i.classList.remove('drag-over'));
+    if (ghost) { ghost.remove(); ghost = null; }
+    refreshNums();
+    saveOrder(getItems().map(el => el.dataset.id));
+    dragging = null;
+  }
+  list.addEventListener('touchend',    endDrag);
+  list.addEventListener('touchcancel', endDrag);
+
+  /* ── Save button ────────────────────────────────────── */
+  saveBtn?.addEventListener('click', () => {
+    const mobile = window.innerWidth <= 768;
+    const ids = mobile
+      ? getItems().map(el => el.dataset.id)
+      : [...(tbody?.querySelectorAll('tr[data-id]') || [])].map(r => r.dataset.id);
+    saveOrder(ids);
+  });
+})();
+</script>
+</body>
+</html>
